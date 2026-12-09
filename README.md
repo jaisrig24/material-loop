@@ -1,0 +1,74 @@
+# MaterialLoop
+
+MaterialLoop is a circular-material marketplace that helps people pass useful leftovers to nearby makers and businesses. It includes a React/Vite client and an Express + SQLite API with JWT authentication, role-aware routes, image uploads, matching recommendations, stock-aware requests and confirmed exchange history.
+
+## Requirements
+
+- Node.js 18.18+ (Node 20 LTS recommended)
+- npm 9+
+
+## Setup
+
+From the project root:
+
+1. Install all workspace dependencies: `npm install`
+2. Copy `server/.env.example` to `server/.env` and set a private `JWT_SECRET` for anything beyond local development.
+3. Create the demo accounts and sample listings: `npm run seed --workspace server`
+4. Start both the API and Vite frontend: `npm run dev`
+5. Open http://localhost:5173. The API runs at http://localhost:4000.
+
+The SQLite database is created at `server/data/materialloop.sqlite` and uploaded images are saved in `server/uploads/`. The first run of the API creates the database schema automatically. The seed command is safe to run more than once; it creates the eight sample materials only when the materials table is empty.
+
+## Demo accounts
+
+| Role | Email | Password |
+| --- | --- | --- |
+| Seller | asha@materialloop.demo | seller123 |
+| Seller | ravi@materialloop.demo | seller123 |
+| Buyer | meera@materialloop.demo | buyer123 |
+| Buyer | arjun@materialloop.demo | buyer123 |
+| Admin | admin@materialloop.demo | admin12345 |
+
+Seeded listings include **20 kg leftover teak wood**, in Good condition, in Chennai. Demo passwords are for local testing only.
+
+## Try the complete exchange flow
+
+1. Sign in as `asha@materialloop.demo` and open **My materials**. The Chennai wood listing starts with 20 kg; you can also create a fresh listing using the seller form.
+2. Sign in as `meera@materialloop.demo`, open the wood listing and request 5 kg.
+3. Sign back in as the seller, open **Incoming requests** and accept the request. The listing stock becomes 15 kg and buyer/seller contact information is unlocked for both parties.
+4. Each party opens the accepted request and confirms the handover. Once both confirmations are recorded, the request becomes Completed and appears in **Exchange history** for both users.
+
+A seller can instead counter-offer a quantity. The buyer can accept or decline that offer. Requests exceeding stock are rejected by the API, not just the UI.
+
+## Intelligence and administration
+
+- Material search/recommendations return a compatibility score based on category, quantity, condition, and location; category match has the strongest weight. Urgent listings receive a tie-break boost and are labelled in cards.
+- Sellers can add a storage date and optional use-by date. Category-specific storage rules drive Fresh, Moderate, Urgent, and Expired priority. Admins can tune maximum storage and priority thresholds; categories with no maximum are never expired on age alone.
+- Every material has a stable passport ID (`ML-000001` style), a public quality passport page, and an append-only material event history. Seller phone/email remains hidden until request acceptance.
+- Seller **Demand insights** summarizes buyer searches and non-rejected requests by category. Buyer searches are recorded in the existing search-history table.
+- Admin **Admin dashboard** supports filters, review queues, archive/deactivate/restore, permanent deletion for records without requests, and quality review. Archive/removal requires a reason and notifies the seller. Listings with request history can only be archived to preserve those records.
+- Expired and quality-review-pending listings are excluded from buyer discovery and new requests. Multiple buyers may request the same listing; each accepted request atomically decrements current stock, so competing approvals cannot allocate more than remains.
+
+The schema changes are additive and run automatically on startup; existing users, materials, and exchanges are retained. The demo admin membership is stored separately so the original buyer/seller role constraint does not need to be rebuilt.
+
+## Useful commands
+
+- `npm run dev` — run API and client together
+- `npm run build` — build the production client
+- `npm start` — run the API only
+- `npm run seed --workspace server` — add demo data
+
+To run the client and API separately, use `npm run dev --workspace client` and `npm run dev --workspace server` in separate terminals.
+
+## API overview
+
+- `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`
+- `GET /api/materials`, `GET /api/materials/:id`, `POST /api/materials`, `PUT /api/materials/:id`, `DELETE /api/materials/:id`
+- `POST /api/search-history`, `GET /api/recommendations`
+- `POST /api/requests`, `GET /api/requests`, `PATCH /api/requests/:id`
+- `GET /api/dashboard`, `GET /api/exchanges`, `GET /api/health`
+- `GET /api/materials/:id/passport`, `GET /api/notifications`, `PATCH /api/notifications/:id/read`
+- `GET /api/seller/demand`
+- `GET /api/admin/dashboard`, `GET /api/admin/materials`, `PATCH /api/admin/materials/:id`, `GET/PUT /api/admin/storage-rules`, `GET /api/admin/history`
+
+Role checks and contact privacy are enforced server-side. Matching prioritizes category, then quantity sufficiency, condition and location. Image uploads are limited to 5 MB and common web image formats.
