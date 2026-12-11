@@ -66,7 +66,7 @@ Deploy the Vite frontend to Vercel and the Express API to a Node host with persi
 
 1. Import this Git repository into Vercel and keep the project root set to the repository root.
 2. Use the settings in `vercel.json`: install `npm ci`, build `npm run build`, output directory `client/dist`. It also rewrites client-side routes to the SPA entry point.
-3. Before the Vercel build, add `VITE_API_URL` as an environment variable with the deployed API URL ending in `/api`, for example `https://<api-host>/api`.
+3. The production API URL is set in `client/.env.production`. In Vercel, set `VITE_API_URL` to the same API URL (`https://<api-host>/api`) for Production and Preview builds if you want to configure it in the dashboard.
 4. Deploy the API using `render.yaml` or another Node host with a persistent disk. Set `JWT_SECRET` to a private random value and `DATABASE_PATH` to a path on that disk, such as `/var/lib/materialloop/materialloop.sqlite`.
 5. Set the API's `CLIENT_URL` to the exact deployed Vercel origin, for example `https://<project>.vercel.app`, then redeploy the API.
 6. Redeploy the Vercel frontend after setting `VITE_API_URL`. Verify the deployed site, login, and API connectivity using the deployed URLs.
