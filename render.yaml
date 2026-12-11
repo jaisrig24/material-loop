@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: materialloop-api
+    runtime: node
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CLIENT_URL
+        sync: false
+      - key: DATABASE_PATH
+        value: /var/lib/materialloop/materialloop.sqlite
+    disk:
+      name: materialloop-data
+      mountPath: /var/lib/materialloop
+      sizeGB: 1

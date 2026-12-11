@@ -78,7 +78,7 @@ export function createMaterialIntelligenceRouter({auth,role,scoreMatch}) {
   const exchangeHistory=db.prepare('SELECT e.quantity,e.completed_at,e.notes,r.status FROM exchanges e JOIN requests r ON r.id=e.request_id WHERE e.material_id=? ORDER BY e.id DESC').all(material.id);
   res.json({passport:{...enriched,seller:{name:material.seller_name,city:material.seller_city},events,exchange_history:exchangeHistory}});
  });
- router.get('/seller/demand',auth,role('Seller'),(_req,res)=>{
+ router.get('/seller/demand',auth,(_req,res)=>{
   sweepMaterialLifecycle();
   const searchDemand=db.prepare("SELECT category,COUNT(*) AS searches,COALESCE(SUM(quantity),0) AS quantity FROM search_history WHERE category<>'' GROUP BY category").all();
   const requestDemand=db.prepare("SELECT m.category,COUNT(*) AS requests,COALESCE(SUM(CASE WHEN r.status='Countered' THEN COALESCE(r.counter_quantity,r.requested_quantity) ELSE r.requested_quantity END),0) AS quantity FROM requests r JOIN materials m ON m.id=r.material_id WHERE r.status IN ('Pending','Countered','Accepted','Completed') GROUP BY m.category").all();

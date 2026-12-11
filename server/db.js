@@ -63,6 +63,108 @@ CREATE INDEX IF NOT EXISTS idx_material_events_material ON material_events(mater
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id,read_at);
 `);
 
+// Unified marketplace profile and secondary features. Personal details live
+// only on the common user record; buyer/seller capabilities share that account.
+const userColumns = new Set(db.prepare('PRAGMA table_info(users)').all().map(column => column.name));
+const addUserColumn = (column, definition) => {
+ if (!userColumns.has(column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${definition}`);
+};
+addUserColumn('address', "TEXT NOT NULL DEFAULT ''");
+addUserColumn('state', "TEXT NOT NULL DEFAULT ''");
+addUserColumn('postal_code', "TEXT NOT NULL DEFAULT ''");
+addUserColumn('profile_image', "TEXT NOT NULL DEFAULT ''");
+addUserColumn('active_mode', "TEXT NOT NULL DEFAULT 'Buyer'");
+addUserColumn('buyer_enabled', 'INTEGER NOT NULL DEFAULT 1');
+addUserColumn('seller_enabled', 'INTEGER NOT NULL DEFAULT 1');
+db.exec("UPDATE users SET active_mode=CASE WHEN role='Seller' THEN 'Seller' ELSE 'Buyer' END WHERE active_mode='' OR active_mode IS NULL");
+
+const materialColumnsForLocation = new Set(db.prepare('PRAGMA table_info(materials)').all().map(column => column.name));
+if (!materialColumnsForLocation.has('latitude')) db.exec('ALTER TABLE materials ADD COLUMN latitude REAL');
+if (!materialColumnsForLocation.has('longitude')) db.exec('ALTER TABLE materials ADD COLUMN longitude REAL');
+if (!materialColumnsForLocation.has('store_location_visible')) db.exec('ALTER TABLE materials ADD COLUMN store_location_visible INTEGER NOT NULL DEFAULT 1');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS seller_locations (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ seller_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+ store_name TEXT NOT NULL DEFAULT '',
+ address TEXT NOT NULL DEFAULT '',
+ city TEXT NOT NULL DEFAULT '',
+ state TEXT NOT NULL DEFAULT '',
+ postal_code TEXT NOT NULL DEFAULT '',
+ latitude REAL,
+ longitude REAL,
+ visible INTEGER NOT NULL DEFAULT 1,
+ updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS conversations (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ material_id INTEGER REFERENCES materials(id) ON DELETE SET NULL,
+ request_id INTEGER REFERENCES requests(id) ON DELETE SET NULL,
+ buyer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ seller_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(material_id,buyer_id,seller_id)
+);
+CREATE TABLE IF NOT EXISTS chat_messages (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+ sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ message TEXT NOT NULL,
+ read_at TEXT,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS chat_reports (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+ reporter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ reason TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'Open',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS wishlists (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ material_id INTEGER NOT NULL REFERENCES materials(id) ON DELETE CASCADE,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(user_id,material_id)
+);
+CREATE TABLE IF NOT EXISTS refund_requests (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ exchange_id INTEGER REFERENCES exchanges(id) ON DELETE SET NULL,
+ buyer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ seller_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ material_id INTEGER REFERENCES materials(id) ON DELETE SET NULL,
+ reason TEXT NOT NULL,
+ details TEXT NOT NULL DEFAULT '',
+ evidence_image TEXT NOT NULL DEFAULT '',
+ status TEXT NOT NULL DEFAULT 'Requested',
+ seller_response TEXT NOT NULL DEFAULT '',
+ admin_notes TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS exchange_proposals (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ proposer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ recipient_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ offered_material_id INTEGER NOT NULL REFERENCES materials(id) ON DELETE CASCADE,
+ requested_material_id INTEGER NOT NULL REFERENCES materials(id) ON DELETE CASCADE,
+ offered_quantity REAL NOT NULL CHECK(offered_quantity > 0),
+ requested_quantity REAL NOT NULL CHECK(requested_quantity > 0),
+ status TEXT NOT NULL DEFAULT 'Proposed',
+ message TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_conversations_users ON conversations(buyer_id,seller_id);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_conversation ON chat_messages(conversation_id,created_at);
+CREATE INDEX IF NOT EXISTS idx_refunds_buyer ON refund_requests(buyer_id);
+CREATE INDEX IF NOT EXISTS idx_refunds_seller ON refund_requests(seller_id);
+CREATE INDEX IF NOT EXISTS idx_exchange_proposals_users ON exchange_proposals(proposer_id,recipient_id);
+`);
+
 // Additive migrations keep existing listings, requests, and accounts intact.
 const materialColumns = new Set(db.prepare('PRAGMA table_info(materials)').all().map(column => column.name));
 const searchColumns = new Set(db.prepare('PRAGMA table_info(search_history)').all().map(column => column.name));

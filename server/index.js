@@ -16,13 +16,22 @@ const JWT_SECRET = process.env.JWT_SECRET || 'materialloop-local-development-sec
 const root = path.dirname(fileURLToPath(import.meta.url));
 const uploadDir = path.join(root, 'uploads');
 fs.mkdirSync(uploadDir, { recursive: true });
-app.use(cors({ origin: process.env.CLIENT_URL || 'http://localhost:5173' }));
+const allowedOrigins=(process.env.CLIENT_URL||'http://localhost:5173').split(',').map(value=>value.trim()).filter(Boolean);
+app.use(cors({origin(origin,callback){
+ if(!origin||allowedOrigins.includes(origin)||allowedOrigins.includes('*'))return callback(null,true);
+ return callback(new Error('Origin is not allowed by CORS.'));
+}}));
 app.use(express.json({ limit: '1mb' }));
 app.use('/uploads', express.static(uploadDir));
 const storage = multer.diskStorage({ destination: uploadDir, filename: (_req,file,cb) => cb(null, `${Date.now()}-${file.originalname.replace(/[^a-zA-Z0-9._-]/g,'_')}`) });
 const upload = multer({ storage, limits: { fileSize: 5 * 1024 * 1024 }, fileFilter: (_req,file,cb) => /image\/(jpeg|png|webp|gif)/.test(file.mimetype) ? cb(null,true) : cb(new Error('Please upload a JPG, PNG, GIF or WebP image.')) });
 
-const publicUser = ({id,name,email,phone,role,city}) => ({ id, name, email, phone, role, city });
+const publicUser = (user) => ({
+ id:user.id,name:user.name,email:user.email,phone:user.phone,role:user.role,city:user.city||'',
+ address:user.address||'',state:user.state||'',postal_code:user.postal_code||'',profile_image:user.profile_image||'',
+ active_mode:user.active_mode||user.role||'Buyer',buyer_enabled:Boolean(user.buyer_enabled??1),
+ seller_enabled:Boolean(user.seller_enabled??1)
+});
 const validDate = value => { if(!/^\d{4}-\d{2}-\d{2}$/.test(value||''))return false;const parsed=new Date(`${value}T00:00:00Z`);return !Number.isNaN(parsed.getTime())&&parsed.toISOString().slice(0,10)===value; };
 function auth(req,res,next) {
  const token = req.headers.authorization?.replace(/^Bearer\s+/i,'');
@@ -59,11 +68,12 @@ function requestView(row, viewerId) {
 app.get('/api/health', (_req,res) => res.json({ok:true}));
 app.use('/api', createMaterialIntelligenceRouter({auth,role,scoreMatch}));
 app.post('/api/auth/register', (req,res) => {
- const {name,email,password,phone,role: userRole,city=''} = req.body;
+ const {name,email,password,phone,role: userRole,city='',address='',state='',postal_code='',profile_image=''} = req.body;
  if (typeof name!=='string'||!name.trim()||typeof email!=='string'||!/^\S+@\S+\.\S+$/.test(email)||typeof password!=='string'||password.length<8||typeof phone!=='string'||!phone.trim()||typeof city!=='string'||!['Buyer','Seller'].includes(userRole)) return res.status(400).json({error:'Enter your name, a valid email, phone, role, and a password of at least 8 characters.'});
  try {
-  const info = db.prepare('INSERT INTO users (name,email,password_hash,phone,role,city) VALUES (?,?,?,?,?,?)').run(name.trim(),email.toLowerCase().trim(),bcrypt.hashSync(password,10),phone.trim(),userRole,city.trim());
-  const user = publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(info.lastInsertRowid));
+  const info = db.prepare('INSERT INTO users (name,email,password_hash,phone,role,city,address,state,postal_code,profile_image,active_mode) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(name.trim(),email.toLowerCase().trim(),bcrypt.hashSync(password,10),phone.trim(),userRole,city.trim(),String(address).trim(),String(state).trim(),String(postal_code).trim(),String(profile_image).trim(),userRole);
+  const row=db.prepare('SELECT * FROM users WHERE id=?').get(info.lastInsertRowid);
+  const user={...publicUser(row),role:db.prepare('SELECT 1 FROM admin_users WHERE user_id=?').get(row.id)?'Admin':row.active_mode};
   res.status(201).json({token:jwt.sign(user,JWT_SECRET,{expiresIn:'7d'}),user});
  } catch (error) { res.status(409).json({error:error.code === 'SQLITE_CONSTRAINT_UNIQUE' ? 'An account with that email already exists.' : 'Could not create account.'}); }
 });
@@ -72,10 +82,249 @@ app.post('/api/auth/login', (req,res) => {
  if(typeof email!=='string'||typeof password!=='string')return res.status(400).json({error:'Enter a valid email and password.'});
  const user = db.prepare('SELECT * FROM users WHERE email=?').get((email||'').toLowerCase().trim());
  if (!user || !bcrypt.compareSync(password||'',user.password_hash)) return res.status(401).json({error:'Email or password is incorrect.'});
- const clean = {...publicUser(user),role:db.prepare('SELECT 1 FROM admin_users WHERE user_id=?').get(user.id)?'Admin':user.role};
+ const clean = {...publicUser(user),role:db.prepare('SELECT 1 FROM admin_users WHERE user_id=?').get(user.id)?'Admin':(user.active_mode||user.role)};
  res.json({token:jwt.sign(clean,JWT_SECRET,{expiresIn:'7d'}),user:clean});
 });
-app.get('/api/auth/me',auth,(req,res) => {const user=db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);res.json({user:{...publicUser(user),role:db.prepare('SELECT 1 FROM admin_users WHERE user_id=?').get(user.id)?'Admin':user.role}});});
+app.get('/api/auth/me',auth,(req,res) => {const user=db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);res.json({user:{...publicUser(user),role:db.prepare('SELECT 1 FROM admin_users WHERE user_id=?').get(user.id)?'Admin':(user.active_mode||user.role)}});});
+
+app.patch('/api/auth/mode',auth,(req,res)=>{
+ const mode=req.body.mode;
+ if(!['Buyer','Seller'].includes(mode))return res.status(400).json({error:'Mode must be Buyer or Seller.'});
+ const user=db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);
+ const isAdmin=Boolean(db.prepare('SELECT 1 FROM admin_users WHERE user_id=?').get(user.id));
+ if(!isAdmin && ((mode==='Buyer'&&!user.buyer_enabled)||(mode==='Seller'&&!user.seller_enabled)))return res.status(403).json({error:`${mode} mode is not enabled for this account.`});
+ db.prepare('UPDATE users SET active_mode=? WHERE id=?').run(mode,user.id);
+ const clean={...publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(user.id)),role:isAdmin?'Admin':mode};
+ res.json({token:jwt.sign(clean,JWT_SECRET,{expiresIn:'7d'}),user:clean});
+});
+
+app.get('/api/profile',auth,(req,res)=>{
+ const user=db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);
+ res.json({profile:publicUser(user)});
+});
+app.put('/api/profile',auth,upload.single('profile_image'),(req,res)=>{
+ const current=db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);
+ const body=req.body;
+ const name=body.name===undefined?current.name:String(body.name).trim();
+ const phone=body.phone===undefined?current.phone:String(body.phone).trim();
+ const city=body.city===undefined?current.city:String(body.city).trim();
+ const address=body.address===undefined?current.address:String(body.address).trim();
+ const state=body.state===undefined?current.state:String(body.state).trim();
+ const postal=body.postal_code===undefined?current.postal_code:String(body.postal_code).trim();
+ if(!name||!phone)return res.status(400).json({error:'Name and phone number are required.'});
+ const image=req.file?`/uploads/${req.file.filename}`:(body.profile_image||current.profile_image);
+ db.prepare('UPDATE users SET name=?,phone=?,city=?,address=?,state=?,postal_code=?,profile_image=? WHERE id=?').run(name,phone,city,address,state,postal,image,current.id);
+ const user=db.prepare('SELECT * FROM users WHERE id=?').get(current.id);
+ const clean={...publicUser(user),role:db.prepare('SELECT 1 FROM admin_users WHERE user_id=?').get(user.id)?'Admin':(user.active_mode||user.role)};
+ res.json({profile:clean,user:clean});
+});
+
+app.get('/api/seller/location',auth,role('Seller'),(req,res)=>{
+ const location=db.prepare('SELECT * FROM seller_locations WHERE seller_id=?').get(req.user.id);
+ res.json({location:location||null});
+});
+app.put('/api/seller/location',auth,role('Seller'),(req,res)=>{
+ const {store_name='',address='',city='',state='',postal_code='',latitude=null,longitude=null,visible=true}=req.body;
+ if(typeof address!=='string'||!address.trim()||latitude===null||longitude===null||!Number.isFinite(Number(latitude))||!Number.isFinite(Number(longitude)))return res.status(400).json({error:'Enter a store address and valid map coordinates.'});
+ db.prepare(`INSERT INTO seller_locations (seller_id,store_name,address,city,state,postal_code,latitude,longitude,visible,updated_at)
+ VALUES (?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
+ ON CONFLICT(seller_id) DO UPDATE SET store_name=excluded.store_name,address=excluded.address,city=excluded.city,state=excluded.state,postal_code=excluded.postal_code,latitude=excluded.latitude,longitude=excluded.longitude,visible=excluded.visible,updated_at=CURRENT_TIMESTAMP`).run(req.user.id,String(store_name).trim(),String(address).trim(),String(city).trim(),String(state).trim(),String(postal_code).trim(),Number(latitude),Number(longitude),visible?1:0);
+ res.json({location:db.prepare('SELECT * FROM seller_locations WHERE seller_id=?').get(req.user.id)});
+});
+app.get('/api/material-locations',(req,res)=>{
+ const rows=db.prepare(`SELECT m.id,m.name,m.category,m.quantity,m.unit,m.location,m.image,m.latitude,m.longitude,m.store_location_visible,u.id AS seller_id,u.name AS seller_name,sl.store_name,sl.address,sl.city,sl.state,sl.latitude AS store_latitude,sl.longitude AS store_longitude,sl.visible AS store_visible
+ FROM materials m JOIN users u ON u.id=m.seller_id LEFT JOIN seller_locations sl ON sl.seller_id=u.id
+ WHERE m.status='Available' AND m.quantity>0 AND m.quality_review_status<>'Pending'`).all();
+ const visible=rows.map(row=>{
+  const show=Boolean(row.store_visible)&&row.store_location_visible&&!row.store_name?.includes('Private');
+  const lat=show?(row.store_latitude??row.latitude):null;const lng=show?(row.store_longitude??row.longitude):null;
+  return {...row,latitude:lat,longitude:lng,address:show?(row.address||null):null};
+ }).filter(row=>row.latitude!==null&&row.longitude!==null);
+ res.json({locations:visible});
+});
+
+app.get('/api/wishlist',auth,(req,res)=>{
+ const items=db.prepare(`SELECT m.*,w.id AS wishlist_id,w.created_at AS wished_at,u.name AS seller_name
+ FROM wishlists w JOIN materials m ON m.id=w.material_id JOIN users u ON u.id=m.seller_id
+ WHERE w.user_id=? ORDER BY w.id DESC`).all(req.user.id);
+ res.json({items:listMaterialsWithLifecycle(items)});
+});
+app.post('/api/wishlist/:materialId',auth,(req,res)=>{
+ const material=db.prepare('SELECT id FROM materials WHERE id=?').get(req.params.materialId);
+ if(!material)return res.status(404).json({error:'Material not found.'});
+ db.prepare('INSERT OR IGNORE INTO wishlists (user_id,material_id) VALUES (?,?)').run(req.user.id,req.params.materialId);
+ res.status(201).json({ok:true});
+});
+app.delete('/api/wishlist/:materialId',auth,(req,res)=>{
+ db.prepare('DELETE FROM wishlists WHERE user_id=? AND material_id=?').run(req.user.id,req.params.materialId);
+ res.json({ok:true});
+});
+
+app.get('/api/conversations',auth,(req,res)=>{
+ const rows=db.prepare(`SELECT c.*,m.name AS material_name,m.image AS material_image,
+ ub.name AS buyer_name,us.name AS seller_name,
+ (SELECT message FROM chat_messages cm WHERE cm.conversation_id=c.id ORDER BY cm.id DESC LIMIT 1) AS last_message,
+ (SELECT created_at FROM chat_messages cm WHERE cm.conversation_id=c.id ORDER BY cm.id DESC LIMIT 1) AS last_at,
+ (SELECT COUNT(*) FROM chat_messages cm WHERE cm.conversation_id=c.id AND cm.sender_id<>? AND cm.read_at IS NULL) AS unread_count
+ FROM conversations c LEFT JOIN materials m ON m.id=c.material_id
+ JOIN users ub ON ub.id=c.buyer_id JOIN users us ON us.id=c.seller_id
+ WHERE c.buyer_id=? OR c.seller_id=? ORDER BY COALESCE(c.updated_at,c.created_at) DESC`).all(req.user.id,req.user.id,req.user.id);
+ res.json({conversations:rows});
+});
+app.post('/api/conversations',auth,(req,res)=>{
+ const {material_id,request_id=null,other_user_id}=req.body;
+ const material=material_id?db.prepare('SELECT * FROM materials WHERE id=?').get(material_id):null;
+ if(!material&&!request_id&&!other_user_id)return res.status(400).json({error:'Choose a material or connection for this chat.'});
+ let sellerId=material?.seller_id||null,buyerId=req.user.id;
+ if(request_id){
+  const request=db.prepare(`SELECT r.*,m.seller_id FROM requests r JOIN materials m ON m.id=r.material_id WHERE r.id=?`).get(request_id);
+  if(!request)return res.status(404).json({error:'Request not found.'});
+  if(req.user.id!==request.buyer_id&&req.user.id!==request.seller_id)return res.status(403).json({error:'You are not a participant in this request.'});
+  buyerId=request.buyer_id;sellerId=request.seller_id;
+ }
+ if(other_user_id){
+  const other=Number(other_user_id);
+  if(!Number.isInteger(other)||other===req.user.id)return res.status(400).json({error:'Choose another user.'});
+  if(!db.prepare('SELECT id FROM users WHERE id=?').get(other))return res.status(404).json({error:'User not found.'});
+  if(sellerId===req.user.id)sellerId=req.user.id,buyerId=other;
+  else if(sellerId===null)sellerId=(req.user.role==='Seller'?req.user.id:other),buyerId=(req.user.role==='Seller'?other:req.user.id);
+ }
+ if(!sellerId||!buyerId)return res.status(400).json({error:'Could not identify the chat participants.'});
+ let conversation=db.prepare('SELECT * FROM conversations WHERE buyer_id=? AND seller_id=? AND ((? IS NULL AND material_id IS NULL) OR material_id=? OR (? IS NULL AND request_id IS NULL) OR request_id=?)').get(buyerId,sellerId,material_id||null,material_id||null,request_id||null,request_id||null);
+ if(!conversation){
+  const info=db.prepare('INSERT INTO conversations (material_id,request_id,buyer_id,seller_id) VALUES (?,?,?,?)').run(material_id||null,request_id||null,buyerId,sellerId);
+  conversation=db.prepare('SELECT * FROM conversations WHERE id=?').get(info.lastInsertRowid);
+ }
+ res.status(201).json({conversation});
+});
+app.get('/api/conversations/:id/messages',auth,(req,res)=>{
+ const conversation=db.prepare('SELECT * FROM conversations WHERE id=?').get(req.params.id);
+ if(!conversation||(conversation.buyer_id!==req.user.id&&conversation.seller_id!==req.user.id))return res.status(404).json({error:'Conversation not found.'});
+ db.prepare('UPDATE chat_messages SET read_at=CURRENT_TIMESTAMP WHERE conversation_id=? AND sender_id<>? AND read_at IS NULL').run(conversation.id,req.user.id);
+ const messages=db.prepare(`SELECT cm.*,u.name AS sender_name,u.profile_image AS sender_image
+ FROM chat_messages cm JOIN users u ON u.id=cm.sender_id WHERE cm.conversation_id=? ORDER BY cm.id ASC`).all(conversation.id);
+ res.json({messages});
+});
+app.post('/api/conversations/:id/messages',auth,(req,res)=>{
+ const conversation=db.prepare('SELECT * FROM conversations WHERE id=?').get(req.params.id);
+ if(!conversation||(conversation.buyer_id!==req.user.id&&conversation.seller_id!==req.user.id))return res.status(404).json({error:'Conversation not found.'});
+ const message=String(req.body.message||'').trim();
+ if(!message||message.length>2000)return res.status(400).json({error:'Message must contain 1 to 2,000 characters.'});
+ const info=db.prepare('INSERT INTO chat_messages (conversation_id,sender_id,message) VALUES (?,?,?)').run(conversation.id,req.user.id,message);
+ db.prepare('UPDATE conversations SET updated_at=CURRENT_TIMESTAMP WHERE id=?').run(conversation.id);
+ const recipientId=req.user.id===conversation.buyer_id?conversation.seller_id:conversation.buyer_id;
+ db.prepare('INSERT INTO notifications (user_id,type,message) VALUES (?,?,?)').run(recipientId,'new_message','You received a new message in MaterialLoop chat.');
+ res.status(201).json({message:db.prepare(`SELECT cm.*,u.name AS sender_name,u.profile_image AS sender_image FROM chat_messages cm JOIN users u ON u.id=cm.sender_id WHERE cm.id=?`).get(info.lastInsertRowid)});
+});
+app.post('/api/conversations/:id/report',auth,(req,res)=>{
+ const conversation=db.prepare('SELECT * FROM conversations WHERE id=?').get(req.params.id);
+ if(!conversation||(conversation.buyer_id!==req.user.id&&conversation.seller_id!==req.user.id))return res.status(404).json({error:'Conversation not found.'});
+ const reason=String(req.body.reason||'').trim();
+ if(!reason||reason.length>500)return res.status(400).json({error:'Provide a report reason of 1 to 500 characters.'});
+ db.prepare('INSERT INTO chat_reports (conversation_id,reporter_id,reason) VALUES (?,?,?)').run(conversation.id,req.user.id,reason);
+ res.status(201).json({ok:true,message:'Report submitted for admin review.'});
+});
+
+app.post('/api/refunds',auth,role('Buyer'),upload.single('evidence'),(req,res)=>{
+ const {exchange_id=null,reason='',details='',seller_id=null,material_id=null}=req.body;
+ const evidence_image=req.file?`/uploads/${req.file.filename}`:'';
+ if(!String(reason).trim())return res.status(400).json({error:'Select a refund reason.'});
+ let seller=Number(seller_id)||null;
+ let material=Number(material_id)||null;
+ if(exchange_id){
+  const exchange=db.prepare('SELECT * FROM exchanges WHERE id=?').get(exchange_id);
+  if(!exchange||exchange.buyer_id!==req.user.id)return res.status(404).json({error:'Exchange not found.'});
+  seller=exchange.seller_id;material=exchange.material_id;
+ }
+ if(!seller)return res.status(400).json({error:'A seller is required for this refund request.'});
+ const info=db.prepare(`INSERT INTO refund_requests (exchange_id,buyer_id,seller_id,material_id,reason,details,evidence_image,status)
+ VALUES (?,?,?,?,?,?,?, 'Requested')`).run(exchange_id||null,req.user.id,seller,material||null,String(reason).trim(),String(details).trim(),String(evidence_image).trim());
+ db.prepare('INSERT INTO notifications (user_id,type,message) VALUES (?,?,?)').run(seller,'refund_requested','A buyer submitted a refund or return request.');
+ res.status(201).json({refund:db.prepare('SELECT * FROM refund_requests WHERE id=?').get(info.lastInsertRowid)});
+});
+app.get('/api/refunds',auth,(req,res)=>{
+ const isAdmin=Boolean(db.prepare('SELECT 1 FROM admin_users WHERE user_id=?').get(req.user.id));
+ let rows;
+ if(isAdmin)rows=db.prepare(`SELECT r.*,ub.name AS buyer_name,us.name AS seller_name,m.name AS material_name FROM refund_requests r JOIN users ub ON ub.id=r.buyer_id JOIN users us ON us.id=r.seller_id LEFT JOIN materials m ON m.id=r.material_id ORDER BY r.id DESC`).all();
+ else if(req.user.role==='Seller')rows=db.prepare(`SELECT r.*,ub.name AS buyer_name,us.name AS seller_name,m.name AS material_name FROM refund_requests r JOIN users ub ON ub.id=r.buyer_id JOIN users us ON us.id=r.seller_id LEFT JOIN materials m ON m.id=r.material_id WHERE r.seller_id=? ORDER BY r.id DESC`).all(req.user.id);
+ else rows=db.prepare(`SELECT r.*,ub.name AS buyer_name,us.name AS seller_name,m.name AS material_name FROM refund_requests r JOIN users ub ON ub.id=r.buyer_id JOIN users us ON us.id=r.seller_id LEFT JOIN materials m ON m.id=r.material_id WHERE r.buyer_id=? ORDER BY r.id DESC`).all(req.user.id);
+ res.json({refunds:rows});
+});
+app.patch('/api/refunds/:id',auth,(req,res)=>{
+ const refund=db.prepare('SELECT * FROM refund_requests WHERE id=?').get(req.params.id);
+ if(!refund)return res.status(404).json({error:'Refund request not found.'});
+ const isAdmin=Boolean(db.prepare('SELECT 1 FROM admin_users WHERE user_id=?').get(req.user.id));
+ if(!isAdmin&&refund.seller_id!==req.user.id&&refund.buyer_id!==req.user.id)return res.status(403).json({error:'You cannot manage this refund.'});
+ const status=String(req.body.status||'');
+ const allowed=['Requested','Under Review','Approved','Rejected','Processing','Completed'];
+ if(!allowed.includes(status))return res.status(400).json({error:'Select a valid refund status.'});
+ if(!isAdmin&&refund.seller_id===req.user.id&&req.user.role==='Seller'){
+  if(!['Under Review','Approved','Rejected','Processing','Completed'].includes(status))return res.status(403).json({error:'This status is not available to the seller.'});
+ }else if(!isAdmin&&refund.buyer_id===req.user.id){
+  if(status!==refund.status)return res.status(403).json({error:'Buyers can track a refund but cannot change its review status.'});
+ }else if(!isAdmin)return res.status(403).json({error:'You do not have permission to change this refund.'});
+ const response=String(req.body.seller_response||req.body.admin_notes||'').trim();
+ db.prepare(`UPDATE refund_requests SET status=?,seller_response=CASE WHEN ?<>'' THEN ? ELSE seller_response END,
+ admin_notes=CASE WHEN ?<>'' THEN ? ELSE admin_notes END,updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(status,response,response,req.body.admin_notes?response:'',req.body.admin_notes?response:'',refund.id);
+ const updated=db.prepare('SELECT * FROM refund_requests WHERE id=?').get(refund.id);
+ const recipient=req.user.id===refund.buyer_id?refund.seller_id:refund.buyer_id;
+ db.prepare('INSERT INTO notifications (user_id,type,message) VALUES (?,?,?)').run(recipient,'refund_updated',`Refund status changed to ${status}.`);
+ res.json({refund:updated});
+});
+
+app.post('/api/exchange-proposals',auth,role('Buyer'),(req,res)=>{
+ const {offered_material_id,requested_material_id,offered_quantity,requested_quantity,message='' }=req.body;
+ const offered=db.prepare('SELECT * FROM materials WHERE id=?').get(offered_material_id);
+ const requested=db.prepare('SELECT * FROM materials WHERE id=?').get(requested_material_id);
+ if(!offered||offered.seller_id!==req.user.id)return res.status(400).json({error:'The offered material must belong to your account.'});
+ if(!requested||requested.seller_id===req.user.id)return res.status(400).json({error:'Choose a material owned by another user.'});
+ if(!Number.isFinite(Number(offered_quantity))||Number(offered_quantity)<=0||!Number.isFinite(Number(requested_quantity))||Number(requested_quantity)<=0)return res.status(400).json({error:'Both exchange quantities must be greater than zero.'});
+ if(Number(offered_quantity)>offered.quantity||Number(requested_quantity)>requested.quantity)return res.status(400).json({error:'Exchange quantities cannot exceed available stock.'});
+ const info=db.prepare(`INSERT INTO exchange_proposals (proposer_id,recipient_id,offered_material_id,requested_material_id,offered_quantity,requested_quantity,message)
+ VALUES (?,?,?,?,?,?,?)`).run(req.user.id,requested.seller_id,offered.id,requested.id,Number(offered_quantity),Number(requested_quantity),String(message).trim());
+ db.prepare('INSERT INTO notifications (user_id,type,message) VALUES (?,?,?)').run(requested.seller_id,'exchange_proposed','You received a material exchange proposal.');
+ res.status(201).json({proposal:db.prepare('SELECT * FROM exchange_proposals WHERE id=?').get(info.lastInsertRowid)});
+});
+app.get('/api/exchange-proposals',auth,(req,res)=>{
+ const rows=db.prepare(`SELECT p.*,uo.name AS proposer_name,ur.name AS recipient_name,
+ om.name AS offered_name,rm.name AS requested_name
+ FROM exchange_proposals p JOIN users uo ON uo.id=p.proposer_id JOIN users ur ON ur.id=p.recipient_id
+ JOIN materials om ON om.id=p.offered_material_id JOIN materials rm ON rm.id=p.requested_material_id
+ WHERE p.proposer_id=? OR p.recipient_id=? ORDER BY p.id DESC`).all(req.user.id,req.user.id);
+ res.json({proposals:rows});
+});
+app.patch('/api/exchange-proposals/:id',auth,(req,res)=>{
+ const proposal=db.prepare('SELECT * FROM exchange_proposals WHERE id=?').get(req.params.id);
+ if(!proposal)return res.status(404).json({error:'Exchange proposal not found.'});
+ const action=String(req.body.action||'');
+ if(proposal.recipient_id!==req.user.id&&proposal.proposer_id!==req.user.id)return res.status(403).json({error:'You cannot manage this proposal.'});
+ if(!['Accept','Reject','Cancel'].includes(action))return res.status(400).json({error:'Choose Accept, Reject, or Cancel.'});
+ if(action==='Accept'&&proposal.recipient_id!==req.user.id)return res.status(403).json({error:'Only the recipient can accept.'});
+ if(action==='Cancel'&&proposal.proposer_id!==req.user.id)return res.status(403).json({error:'Only the proposer can cancel.'});
+ if(proposal.status!=='Proposed')return res.status(409).json({error:'This proposal has already been resolved.'});
+ let status=action==='Accept'?'Accepted':action==='Reject'?'Rejected':'Cancelled';
+ if(action==='Accept'){
+  try{
+   const acceptTransaction=db.transaction(()=>{
+    const offered=db.prepare("SELECT * FROM materials WHERE id=?").get(proposal.offered_material_id);
+    const requested=db.prepare("SELECT * FROM materials WHERE id=?").get(proposal.requested_material_id);
+    if(!offered||!requested||offered.status!=='Available'||requested.status!=='Available')throw new Error('Both materials must remain available.');
+    if(offered.quantity<proposal.offered_quantity||requested.quantity<proposal.requested_quantity)throw new Error('Exchange quantities exceed the available stock.');
+    db.prepare("UPDATE materials SET quantity=quantity-?,allocated_quantity=allocated_quantity+?,status=CASE WHEN quantity-?<=0 THEN 'Out of Stock' ELSE 'Available' END,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(proposal.offered_quantity,proposal.offered_quantity,proposal.offered_quantity,proposal.offered_material_id);
+    db.prepare("UPDATE materials SET quantity=quantity-?,allocated_quantity=allocated_quantity+?,status=CASE WHEN quantity-?<=0 THEN 'Out of Stock' ELSE 'Available' END,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(proposal.requested_quantity,proposal.requested_quantity,proposal.requested_quantity,proposal.requested_material_id);
+    db.prepare('UPDATE exchange_proposals SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status=?').run(status,proposal.id,'Proposed');
+   });
+   acceptTransaction.immediate();
+   recordMaterialEvent(materialRow(proposal.offered_material_id),'exchange_completed',`Accepted exchange proposal #${proposal.id}: offered ${proposal.offered_quantity}`,req.user.id);
+   recordMaterialEvent(materialRow(proposal.requested_material_id),'exchange_completed',`Accepted exchange proposal #${proposal.id}: requested ${proposal.requested_quantity}`,req.user.id);
+  }catch(error){return res.status(409).json({error:error.message});}
+ }else{
+  db.prepare('UPDATE exchange_proposals SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status=?').run(status,proposal.id,'Proposed');
+ }
+ const recipient=proposal.proposer_id===req.user.id?proposal.recipient_id:proposal.proposer_id;
+ db.prepare('INSERT INTO notifications (user_id,type,message) VALUES (?,?,?)').run(recipient,'exchange_updated',`Exchange proposal status changed to ${status}.`);
+ res.json({proposal:db.prepare('SELECT * FROM exchange_proposals WHERE id=?').get(proposal.id)});
+});
 
 app.get('/api/materials', (req,res) => {
  sweepMaterialLifecycle();
@@ -106,7 +355,11 @@ app.post('/api/search-history',auth,role('Buyer'),(req,res)=>{
 });
 app.get('/api/recommendations',auth,(req,res)=>{
  sweepMaterialLifecycle();
- if(req.user.role==='Buyer') {
+ const requestedMode=String(req.query.mode||req.user.role);
+ if(!['Buyer','Seller'].includes(requestedMode))return res.status(400).json({error:'Recommendation mode must be Buyer or Seller.'});
+ if(requestedMode==='Buyer'&&!req.user.buyer_enabled)return res.status(403).json({error:'Buyer recommendations are not enabled for this account.'});
+ if(requestedMode==='Seller'&&!req.user.seller_enabled)return res.status(403).json({error:'Seller recommendations are not enabled for this account.'});
+ if(requestedMode==='Buyer') {
   const history=db.prepare('SELECT category,location,quantity,condition,keyword,quality FROM search_history WHERE user_id=? ORDER BY id DESC LIMIT 20').all(req.user.id);
   const wanted=db.prepare('SELECT m.category,m.location,m.condition,m.name AS keyword,r.requested_quantity AS quantity FROM requests r JOIN materials m ON m.id=r.material_id WHERE r.buyer_id=? ORDER BY r.id DESC LIMIT 20').all(req.user.id);
   const prefs=[...history,...wanted];
@@ -115,7 +368,10 @@ app.get('/api/recommendations',auth,(req,res)=>{
   return res.json({items:out});
  }
  const mine=db.prepare('SELECT * FROM materials WHERE seller_id=?').all(req.user.id);
- const buyers=db.prepare("SELECT id,name,city FROM users WHERE role='Buyer' AND id NOT IN (SELECT user_id FROM admin_users)").all();
+ const buyers=db.prepare(`SELECT id,name,city FROM users u WHERE u.id<>? AND u.buyer_enabled=1
+  AND u.id NOT IN (SELECT user_id FROM admin_users)
+  AND (EXISTS (SELECT 1 FROM search_history sh WHERE sh.user_id=u.id)
+   OR EXISTS (SELECT 1 FROM requests r WHERE r.buyer_id=u.id))`).all(req.user.id);
  const matches=[];
  for(const m of mine) for(const b of buyers) {
   const search=db.prepare('SELECT category,location,quantity,condition,keyword,quality FROM search_history WHERE user_id=? ORDER BY id DESC LIMIT 30').all(b.id);
@@ -175,7 +431,11 @@ app.post('/api/requests',auth,role('Buyer'),(req,res)=>{
 });
 app.get('/api/requests',auth,(req,res)=>{
  sweepMaterialLifecycle();
- const isBuyer=req.user.role==='Buyer';const rows=db.prepare(`SELECT r.*,m.name AS material_name,m.image AS material_image,m.category,m.location,m.unit,m.quantity AS stock,m.seller_id,u.name AS buyer_name, su.name AS seller_name FROM requests r JOIN materials m ON m.id=r.material_id JOIN users u ON u.id=r.buyer_id JOIN users su ON su.id=m.seller_id WHERE ${isBuyer?'r.buyer_id=?':'m.seller_id=?'} ORDER BY r.id DESC`).all(req.user.id);
+ const mode=String(req.query.mode||req.user.role);
+ if(!['Buyer','Seller'].includes(mode))return res.status(400).json({error:'Request mode must be Buyer or Seller.'});
+ if(mode==='Buyer'&&!req.user.buyer_enabled)return res.status(403).json({error:'Buyer activity is not enabled for this account.'});
+ if(mode==='Seller'&&!req.user.seller_enabled)return res.status(403).json({error:'Seller activity is not enabled for this account.'});
+ const isBuyer=mode==='Buyer';const rows=db.prepare(`SELECT r.*,m.name AS material_name,m.image AS material_image,m.category,m.location,m.unit,m.quantity AS stock,m.seller_id,u.name AS buyer_name, su.name AS seller_name FROM requests r JOIN materials m ON m.id=r.material_id JOIN users u ON u.id=r.buyer_id JOIN users su ON su.id=m.seller_id WHERE ${isBuyer?'r.buyer_id=?':'m.seller_id=?'} ORDER BY r.id DESC`).all(req.user.id);
  res.json({requests:rows.map(r=>requestView(r,req.user.id))});
 });
 app.patch('/api/requests/:id',auth,(req,res)=>{
@@ -214,8 +474,30 @@ app.get('/api/exchanges',auth,(req,res)=>{
 });
 app.get('/api/dashboard',auth,(req,res)=>{
  sweepMaterialLifecycle();
- if(req.user.role==='Buyer')return res.json({listings:db.prepare("SELECT COUNT(*) n FROM materials WHERE status='Available'").get().n,pending:db.prepare("SELECT COUNT(*) n FROM requests WHERE buyer_id=? AND status IN ('Pending','Countered')").get(req.user.id).n,completed:db.prepare('SELECT COUNT(*) n FROM exchanges WHERE buyer_id=?').get(req.user.id).n});
- res.json({listings:db.prepare('SELECT COUNT(*) n FROM materials WHERE seller_id=?').get(req.user.id).n,pending:db.prepare("SELECT COUNT(*) n FROM requests r JOIN materials m ON m.id=r.material_id WHERE m.seller_id=? AND r.status IN ('Pending','Countered')").get(req.user.id).n,completed:db.prepare('SELECT COUNT(*) n FROM exchanges WHERE seller_id=?').get(req.user.id).n});
+ const buyer={
+  listings:db.prepare("SELECT COUNT(*) n FROM materials WHERE status='Available'").get().n,
+  pending:db.prepare("SELECT COUNT(*) n FROM requests WHERE buyer_id=? AND status IN ('Pending','Countered')").get(req.user.id).n,
+  accepted:db.prepare("SELECT COUNT(*) n FROM requests WHERE buyer_id=? AND status='Accepted'").get(req.user.id).n,
+  completed:db.prepare('SELECT COUNT(*) n FROM exchanges WHERE buyer_id=?').get(req.user.id).n,
+  wishlist:db.prepare('SELECT COUNT(*) n FROM wishlists WHERE user_id=?').get(req.user.id).n,
+  refunds:db.prepare("SELECT COUNT(*) n FROM refund_requests WHERE buyer_id=? AND status NOT IN ('Completed','Rejected')").get(req.user.id).n
+ };
+ const seller={
+  listings:db.prepare('SELECT COUNT(*) n FROM materials WHERE seller_id=?').get(req.user.id).n,
+  active:db.prepare("SELECT COUNT(*) n FROM materials WHERE seller_id=? AND status='Available'").get(req.user.id).n,
+  pending:db.prepare("SELECT COUNT(*) n FROM requests r JOIN materials m ON m.id=r.material_id WHERE m.seller_id=? AND r.status IN ('Pending','Countered')").get(req.user.id).n,
+  accepted:db.prepare("SELECT COUNT(*) n FROM requests r JOIN materials m ON m.id=r.material_id WHERE m.seller_id=? AND r.status='Accepted'").get(req.user.id).n,
+  priority:db.prepare("SELECT COUNT(*) n FROM materials WHERE seller_id=? AND priority_level='Urgent' AND status='Available'").get(req.user.id).n,
+  completed:db.prepare('SELECT COUNT(*) n FROM exchanges WHERE seller_id=?').get(req.user.id).n,
+  refunds:db.prepare("SELECT COUNT(*) n FROM refund_requests WHERE seller_id=? AND status NOT IN ('Completed','Rejected')").get(req.user.id).n
+ };
+ res.json({
+  buyer,seller,
+  mode:req.user.role,
+  listings:req.user.role==='Buyer'?buyer.listings:seller.listings,
+  pending:req.user.role==='Buyer'?buyer.pending:seller.pending,
+  completed:req.user.role==='Buyer'?buyer.completed:seller.completed
+ });
 });
 app.use((err,_req,res,_next)=>{console.error(err);const uploadError=err instanceof multer.MulterError||err.message?.startsWith('Please upload');res.status(uploadError?400:500).json({error:uploadError?err.message:'Something went wrong. Please try again.'});});
 sweepMaterialLifecycle();
