@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import bcrypt from 'bcryptjs';
@@ -8,11 +9,14 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import db from './db.js';
 import { createMaterialIntelligenceRouter, listMaterialsWithLifecycle, recordMaterialEvent, sweepMaterialLifecycle } from './material-intelligence.js';
-import 'dotenv/config';
 
 const app = express();
 const PORT = process.env.PORT || 4000;
-const JWT_SECRET = process.env.JWT_SECRET || 'materialloop-local-development-secret-change-me';
+const configuredJwtSecret = process.env.JWT_SECRET?.trim();
+if (process.env.NODE_ENV === 'production' && (!configuredJwtSecret || configuredJwtSecret.length < 32)) {
+ throw new Error('Production requires a JWT_SECRET of at least 32 characters.');
+}
+const JWT_SECRET = configuredJwtSecret || 'materialloop-local-development-secret-change-me';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const uploadDir = path.join(root, 'uploads');
 fs.mkdirSync(uploadDir, { recursive: true });

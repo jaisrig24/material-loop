@@ -64,8 +64,8 @@ To run the client and API separately, use `npm run dev --workspace client` and `
 
 Deploy the Vite frontend to Vercel and the Express API to a Node host with persistent storage (the included `render.yaml` targets Render). Do not deploy the API as a Vercel serverless function: SQLite and uploaded files require a persistent filesystem.
 
-1. Import this Git repository into Vercel and keep the project root set to the repository root.
-2. Use the settings in `vercel.json`: install `npm ci`, build `npm run build`, output directory `client/dist`. It also rewrites client-side routes to the SPA entry point.
+1. Import this Git repository into Vercel and set the project root directory to `client`.
+2. Use `client/vercel.json`: install `npm install`, build `npm run build`, output directory `dist`. It also rewrites client-side routes to the SPA entry point.
 3. The production API URL is set in `client/.env.production`. In Vercel, set `VITE_API_URL` to the same API URL (`https://<api-host>/api`) for Production and Preview builds if you want to configure it in the dashboard.
 4. Deploy the API using `render.yaml` or another Node host with a persistent disk. Set `JWT_SECRET` to a private random value and `DATABASE_PATH` to a path on that disk, such as `/var/lib/materialloop/materialloop.sqlite`.
 5. Set the API's `CLIENT_URL` to the exact deployed Vercel origin, for example `https://<project>.vercel.app`, then redeploy the API.

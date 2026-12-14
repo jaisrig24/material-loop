@@ -1,4 +1,9 @@
-export const API = (import.meta.env.VITE_API_URL || 'http://localhost:4000/api').replace(/\/$/, '');
+const productionApi = 'https://materialloop.onrender.com/api';
+const configuredApi = import.meta.env.VITE_API_URL;
+const isLoopbackApi = /^https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?::\d+)?(?:\/|$)/i.test(configuredApi || '');
+const fallbackApi = import.meta.env.PROD ? productionApi : 'http://localhost:4000/api';
+
+export const API = (configuredApi && !(import.meta.env.PROD && isLoopbackApi) ? configuredApi : fallbackApi).replace(/\/$/, '');
 
 export function assetUrl(path) {
  if (!path) return '';

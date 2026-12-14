@@ -2,13 +2,16 @@ services:
   - type: web
     name: materialloop-api
     runtime: node
+    rootDir: server
     buildCommand: npm install
     startCommand: npm start
     envVars:
+      - key: NODE_ENV
+        value: production
       - key: JWT_SECRET
         generateValue: true
       - key: CLIENT_URL
-        sync: false
+        value: https://materialloop-pi.vercel.app
       - key: DATABASE_PATH
         value: /var/lib/materialloop/materialloop.sqlite
     disk:
