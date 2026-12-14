@@ -51,6 +51,14 @@ A seller can instead counter-offer a quantity. The buyer can accept or decline t
 
 The schema changes are additive and run automatically on startup; existing users, materials, and exchanges are retained. The demo admin membership is stored separately so the original buyer/seller role constraint does not need to be rebuilt.
 
+## Account settings and password recovery
+
+- The signed-in sidebar switches between Buyer-only and Seller-only navigation. Profile and sign-out remain in the sidebar footer; Account Settings is shared.
+- Account Settings supports editable profile fields, password-verified email/password changes, public display-name privacy, notification preferences, and account deletion. Account deletion anonymizes the user and pauses active listings while preserving request and exchange records. Accepted exchanges must be resolved first.
+- Password reset uses one-time SHA-256-hashed tokens that expire after 60 minutes. Passwords are bcrypt-hashed, and changing/resetting a password invalidates existing JWT sessions.
+- Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, and `FRONTEND_URL` on the API host to enable reset and notification email. Without SMTP, password-reset requests return an explicit unavailable error; no email is reported as sent.
+- Email notification preferences are saved in SQLite and applied to in-app and email notifications. Email delivery itself remains disabled until SMTP is configured. MFA and a device-session listing are not implemented; password changes do revoke existing sessions.
+
 ## Useful commands
 
 - `npm run dev` — run API and client together

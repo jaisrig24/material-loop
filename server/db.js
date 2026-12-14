@@ -76,7 +76,25 @@ addUserColumn('profile_image', "TEXT NOT NULL DEFAULT ''");
 addUserColumn('active_mode', "TEXT NOT NULL DEFAULT 'Buyer'");
 addUserColumn('buyer_enabled', 'INTEGER NOT NULL DEFAULT 1');
 addUserColumn('seller_enabled', 'INTEGER NOT NULL DEFAULT 1');
+addUserColumn('is_active', 'INTEGER NOT NULL DEFAULT 1');
+addUserColumn('token_version', 'INTEGER NOT NULL DEFAULT 0');
+addUserColumn('notify_email', 'INTEGER NOT NULL DEFAULT 1');
+addUserColumn('notify_messages', 'INTEGER NOT NULL DEFAULT 1');
+addUserColumn('notify_requests', 'INTEGER NOT NULL DEFAULT 1');
+addUserColumn('notify_listings', 'INTEGER NOT NULL DEFAULT 1');
+addUserColumn('show_profile_publicly', 'INTEGER NOT NULL DEFAULT 1');
 db.exec("UPDATE users SET active_mode=CASE WHEN role='Seller' THEN 'Seller' ELSE 'Buyer' END WHERE active_mode='' OR active_mode IS NULL");
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+ token_hash TEXT PRIMARY KEY,
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ expires_at TEXT NOT NULL,
+ used_at TEXT,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens(user_id,expires_at);
+`);
 
 const materialColumnsForLocation = new Set(db.prepare('PRAGMA table_info(materials)').all().map(column => column.name));
 if (!materialColumnsForLocation.has('latitude')) db.exec('ALTER TABLE materials ADD COLUMN latitude REAL');

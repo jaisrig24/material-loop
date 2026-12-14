@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import db from './db.js';
+import {createNotification} from './notifications.js';
 
 const uploadDir=path.join(path.dirname(fileURLToPath(import.meta.url)),'uploads');
 const today = () => new Date().toISOString().slice(0, 10);
@@ -22,7 +23,7 @@ export function recordMaterialEvent(material, eventType, details='', actorId=nul
   .run(material.id,passportCode(material.id),eventType,details,actorId,snapshot(material));
 }
 function notify(userId, materialId, type, message) {
- db.prepare('INSERT INTO notifications (user_id,material_id,type,message) VALUES (?,?,?,?)').run(userId,materialId,type,message);
+ createNotification(userId,type,message,materialId);
 }
 function materialWithLifecycle(row, ruleMap) {
  const rule=ruleMap.get(row.category);
@@ -71,7 +72,7 @@ export function createMaterialIntelligenceRouter({auth,role,scoreMatch}) {
  const router=express.Router();
  router.get('/materials/:id/passport',(req,res)=>{
   sweepMaterialLifecycle();
-  const material=db.prepare('SELECT m.*,u.name AS seller_name,u.city AS seller_city FROM materials m JOIN users u ON u.id=m.seller_id WHERE m.id=?').get(req.params.id);
+  const material=db.prepare("SELECT m.*,CASE WHEN u.show_profile_publicly=1 THEN u.name ELSE 'MaterialLoop member' END AS seller_name,CASE WHEN u.show_profile_publicly=1 THEN u.city ELSE '' END AS seller_city FROM materials m JOIN users u ON u.id=m.seller_id WHERE m.id=?").get(req.params.id);
   if(!material)return res.status(404).json({error:'Material passport not found.'});
   const enriched=listMaterialsWithLifecycle([material])[0];
   const events=db.prepare('SELECT id,material_code,event_type,details,snapshot,created_at FROM material_events WHERE material_id=? ORDER BY id DESC LIMIT 100').all(material.id).map(event=>({...event,snapshot:JSON.parse(event.snapshot||'{}')}));

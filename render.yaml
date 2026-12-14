@@ -12,6 +12,20 @@ services:
         generateValue: true
       - key: CLIENT_URL
         value: https://materialloop-pi.vercel.app
+      - key: FRONTEND_URL
+        value: https://materialloop-pi.vercel.app
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_SECURE
+        value: "false"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        sync: false
       - key: DATABASE_PATH
         value: /var/lib/materialloop/materialloop.sqlite
     disk:
