@@ -1,14 +1,73 @@
 import 'dotenv/config';
-import Database from 'better-sqlite3';
+import { createClient } from '@libsql/client';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const databasePath = process.env.DATABASE_PATH ? path.resolve(process.env.DATABASE_PATH) : path.resolve('data', 'materialloop.sqlite');
 fs.mkdirSync(path.dirname(databasePath), { recursive: true });
-const db = new Database(databasePath);
-db.pragma('foreign_keys = ON');
-db.pragma('journal_mode = WAL');
-db.exec(`
+const remoteUrl = process.env.TURSO_DATABASE_URL?.trim();
+const authToken = process.env.TURSO_AUTH_TOKEN?.trim();
+if (remoteUrl && !remoteUrl.startsWith('file:') && !authToken) {
+ throw new Error('TURSO_AUTH_TOKEN is required when TURSO_DATABASE_URL points to a remote database.');
+}
+if (process.env.NODE_ENV === 'production' && (!remoteUrl || remoteUrl.startsWith('file:'))) {
+ throw new Error('Production requires a remote TURSO_DATABASE_URL. Local SQLite is not persistent on Render Free.');
+}
+const client = createClient({
+ url: remoteUrl || pathToFileURL(databasePath).href,
+ ...(authToken ? { authToken } : {})
+});
+const transactionContext = new AsyncLocalStorage();
+const executor = () => transactionContext.getStore() || client;
+const db = {
+ prepare(sql) {
+  return {
+   async all(...args) {
+    const result = await executor().execute({ sql, args });
+    return result.rows.map(row => ({ ...row }));
+   },
+   async get(...args) {
+    const result = await executor().execute({ sql, args });
+    return result.rows[0] ? { ...result.rows[0] } : undefined;
+   },
+   async run(...args) {
+    const result = await executor().execute({ sql, args });
+    return {
+     changes: Number(result.rowsAffected),
+     lastInsertRowid: result.lastInsertRowid === undefined ? undefined : Number(result.lastInsertRowid)
+    };
+   }
+  };
+ },
+ async exec(sql) {
+  await executor().executeMultiple(sql);
+ },
+ async pragma(statement) {
+  if (remoteUrl && /^journal_mode\s*=/i.test(statement)) return;
+  await executor().execute(`PRAGMA ${statement}`);
+ },
+ transaction(callback) {
+  const executeTransaction = async (...args) => {
+   const transaction = await client.transaction('write');
+   try {
+    const result = await transactionContext.run(transaction, () => callback(...args));
+    await transaction.commit();
+    return result;
+   } catch (error) {
+    await transaction.rollback();
+    throw error;
+   }
+  };
+  executeTransaction.immediate = executeTransaction;
+  return executeTransaction;
+ }
+};
+
+await db.pragma('foreign_keys = ON');
+await db.pragma('journal_mode = WAL');
+await db.exec(`
 CREATE TABLE IF NOT EXISTS users (
  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
  password_hash TEXT NOT NULL, phone TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('Buyer','Seller')),
@@ -65,27 +124,27 @@ CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id,read_
 
 // Unified marketplace profile and secondary features. Personal details live
 // only on the common user record; buyer/seller capabilities share that account.
-const userColumns = new Set(db.prepare('PRAGMA table_info(users)').all().map(column => column.name));
-const addUserColumn = (column, definition) => {
- if (!userColumns.has(column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${definition}`);
+const userColumns = new Set((await db.prepare('PRAGMA table_info(users)').all()).map(column => column.name));
+const addUserColumn = async (column, definition) => {
+ if (!userColumns.has(column)) await db.exec(`ALTER TABLE users ADD COLUMN ${column} ${definition}`);
 };
-addUserColumn('address', "TEXT NOT NULL DEFAULT ''");
-addUserColumn('state', "TEXT NOT NULL DEFAULT ''");
-addUserColumn('postal_code', "TEXT NOT NULL DEFAULT ''");
-addUserColumn('profile_image', "TEXT NOT NULL DEFAULT ''");
-addUserColumn('active_mode', "TEXT NOT NULL DEFAULT 'Buyer'");
-addUserColumn('buyer_enabled', 'INTEGER NOT NULL DEFAULT 1');
-addUserColumn('seller_enabled', 'INTEGER NOT NULL DEFAULT 1');
-addUserColumn('is_active', 'INTEGER NOT NULL DEFAULT 1');
-addUserColumn('token_version', 'INTEGER NOT NULL DEFAULT 0');
-addUserColumn('notify_email', 'INTEGER NOT NULL DEFAULT 1');
-addUserColumn('notify_messages', 'INTEGER NOT NULL DEFAULT 1');
-addUserColumn('notify_requests', 'INTEGER NOT NULL DEFAULT 1');
-addUserColumn('notify_listings', 'INTEGER NOT NULL DEFAULT 1');
-addUserColumn('show_profile_publicly', 'INTEGER NOT NULL DEFAULT 1');
-db.exec("UPDATE users SET active_mode=CASE WHEN role='Seller' THEN 'Seller' ELSE 'Buyer' END WHERE active_mode='' OR active_mode IS NULL");
+await addUserColumn('address', "TEXT NOT NULL DEFAULT ''");
+await addUserColumn('state', "TEXT NOT NULL DEFAULT ''");
+await addUserColumn('postal_code', "TEXT NOT NULL DEFAULT ''");
+await addUserColumn('profile_image', "TEXT NOT NULL DEFAULT ''");
+await addUserColumn('active_mode', "TEXT NOT NULL DEFAULT 'Buyer'");
+await addUserColumn('buyer_enabled', 'INTEGER NOT NULL DEFAULT 1');
+await addUserColumn('seller_enabled', 'INTEGER NOT NULL DEFAULT 1');
+await addUserColumn('is_active', 'INTEGER NOT NULL DEFAULT 1');
+await addUserColumn('token_version', 'INTEGER NOT NULL DEFAULT 0');
+await addUserColumn('notify_email', 'INTEGER NOT NULL DEFAULT 1');
+await addUserColumn('notify_messages', 'INTEGER NOT NULL DEFAULT 1');
+await addUserColumn('notify_requests', 'INTEGER NOT NULL DEFAULT 1');
+await addUserColumn('notify_listings', 'INTEGER NOT NULL DEFAULT 1');
+await addUserColumn('show_profile_publicly', 'INTEGER NOT NULL DEFAULT 1');
+await db.exec("UPDATE users SET active_mode=CASE WHEN role='Seller' THEN 'Seller' ELSE 'Buyer' END WHERE active_mode='' OR active_mode IS NULL");
 
-db.exec(`
+await db.exec(`
 CREATE TABLE IF NOT EXISTS password_reset_tokens (
  token_hash TEXT PRIMARY KEY,
  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -96,12 +155,12 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
 CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens(user_id,expires_at);
 `);
 
-const materialColumnsForLocation = new Set(db.prepare('PRAGMA table_info(materials)').all().map(column => column.name));
-if (!materialColumnsForLocation.has('latitude')) db.exec('ALTER TABLE materials ADD COLUMN latitude REAL');
-if (!materialColumnsForLocation.has('longitude')) db.exec('ALTER TABLE materials ADD COLUMN longitude REAL');
-if (!materialColumnsForLocation.has('store_location_visible')) db.exec('ALTER TABLE materials ADD COLUMN store_location_visible INTEGER NOT NULL DEFAULT 1');
+const materialColumnsForLocation = new Set((await db.prepare('PRAGMA table_info(materials)').all()).map(column => column.name));
+if (!materialColumnsForLocation.has('latitude')) await db.exec('ALTER TABLE materials ADD COLUMN latitude REAL');
+if (!materialColumnsForLocation.has('longitude')) await db.exec('ALTER TABLE materials ADD COLUMN longitude REAL');
+if (!materialColumnsForLocation.has('store_location_visible')) await db.exec('ALTER TABLE materials ADD COLUMN store_location_visible INTEGER NOT NULL DEFAULT 1');
 
-db.exec(`
+await db.exec(`
 CREATE TABLE IF NOT EXISTS seller_locations (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  seller_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
@@ -184,8 +243,8 @@ CREATE INDEX IF NOT EXISTS idx_exchange_proposals_users ON exchange_proposals(pr
 `);
 
 // Additive migrations keep existing listings, requests, and accounts intact.
-const materialColumns = new Set(db.prepare('PRAGMA table_info(materials)').all().map(column => column.name));
-const searchColumns = new Set(db.prepare('PRAGMA table_info(search_history)').all().map(column => column.name));
+const materialColumns = new Set((await db.prepare('PRAGMA table_info(materials)').all()).map(column => column.name));
+const searchColumns = new Set((await db.prepare('PRAGMA table_info(search_history)').all()).map(column => column.name));
 const migrations = [
  ['stored_at', 'TEXT'],
  ['use_by_date', 'TEXT'],
@@ -200,25 +259,28 @@ const migrations = [
  ['allocated_quantity', 'REAL NOT NULL DEFAULT 0']
 ];
 for (const [column, definition] of migrations) {
- if (!materialColumns.has(column)) db.exec(`ALTER TABLE materials ADD COLUMN ${column} ${definition}`);
+ if (!materialColumns.has(column)) await db.exec(`ALTER TABLE materials ADD COLUMN ${column} ${definition}`);
 }
-if(!searchColumns.has('condition'))db.exec("ALTER TABLE search_history ADD COLUMN condition TEXT DEFAULT ''");
-if(!searchColumns.has('quality'))db.exec("ALTER TABLE search_history ADD COLUMN quality TEXT DEFAULT ''");
-if(!db.prepare("SELECT 1 FROM schema_migrations WHERE version='material-stock-v1'").get()){
- const stockMigration=db.transaction(()=>{db.exec(`UPDATE materials SET allocated_quantity=COALESCE((SELECT SUM(COALESCE(agreed_quantity,0)) FROM requests r WHERE r.material_id=materials.id AND r.status IN ('Accepted','Completed')),0),total_quantity=quantity+COALESCE((SELECT SUM(COALESCE(agreed_quantity,0)) FROM requests r WHERE r.material_id=materials.id AND r.status IN ('Accepted','Completed')),0)`);db.prepare("INSERT INTO schema_migrations (version) VALUES ('material-stock-v1')").run();});
- stockMigration.immediate();
+if(!searchColumns.has('condition'))await db.exec("ALTER TABLE search_history ADD COLUMN condition TEXT DEFAULT ''");
+if(!searchColumns.has('quality'))await db.exec("ALTER TABLE search_history ADD COLUMN quality TEXT DEFAULT ''");
+if(!(await db.prepare("SELECT 1 FROM schema_migrations WHERE version='material-stock-v1'").get())){
+ const stockMigration=db.transaction(async()=>{
+  await db.exec(`UPDATE materials SET allocated_quantity=COALESCE((SELECT SUM(COALESCE(agreed_quantity,0)) FROM requests r WHERE r.material_id=materials.id AND r.status IN ('Accepted','Completed')),0),total_quantity=quantity+COALESCE((SELECT SUM(COALESCE(agreed_quantity,0)) FROM requests r WHERE r.material_id=materials.id AND r.status IN ('Accepted','Completed')),0)`);
+  await db.prepare("INSERT INTO schema_migrations (version) VALUES ('material-stock-v1')").run();
+ });
+ await stockMigration.immediate();
 }
-db.exec("UPDATE materials SET stored_at=COALESCE(stored_at,substr(created_at,1,10),date('now'))");
-db.exec("UPDATE materials SET quality_review_status='Pending' WHERE condition='Damaged' AND quality_review_status='None'");
+await db.exec("UPDATE materials SET stored_at=COALESCE(stored_at,substr(created_at,1,10),date('now'))");
+await db.exec("UPDATE materials SET quality_review_status='Pending' WHERE condition='Damaged' AND quality_review_status='None'");
 
 const initialRules = [
  ['wood',365,14,30], ['plastic',730,21,45], ['metal',null,14,60],
  ['cardboard',180,7,21], ['fabric',365,14,30], ['other',null,14,30]
 ];
 const putRule = db.prepare('INSERT OR IGNORE INTO storage_rules (category,max_storage_days,priority_days_before_use_by,fresh_days) VALUES (?,?,?,?)');
-for (const rule of initialRules) putRule.run(...rule);
+for (const rule of initialRules) await putRule.run(...rule);
 
-db.prepare(`INSERT INTO material_events (material_id,material_code,event_type,details,snapshot)
+await db.prepare(`INSERT INTO material_events (material_id,material_code,event_type,details,snapshot)
  SELECT m.id,'ML-'||printf('%06d',m.id),'listed','Listing available during material history migration',json_object('quantity',m.quantity,'unit',m.unit,'status',m.status)
  FROM materials m WHERE NOT EXISTS (SELECT 1 FROM material_events e WHERE e.material_id=m.id AND e.event_type='listed')`).run();
 export default db;

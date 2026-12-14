@@ -17,7 +17,7 @@ From the project root:
 4. Start both the API and Vite frontend: `npm run dev`
 5. Open http://localhost:5173. The API runs at http://localhost:4000.
 
-The SQLite database is created at `server/data/materialloop.sqlite` and uploaded images are saved in `server/uploads/`. The first run of the API creates the database schema automatically. The seed command is safe to run more than once; it creates the eight sample materials only when the materials table is empty.
+For local development, SQLite is created at `server/data/materialloop.sqlite`; uploaded images are saved in `server/uploads/`. The first run of the API creates the database schema automatically. The seed command is safe to run more than once; it creates the eight sample materials only when the materials table is empty. Production uses Turso/libSQL so database records persist independently of the API host's filesystem.
 
 ## Demo accounts
 
@@ -49,7 +49,7 @@ A seller can instead counter-offer a quantity. The buyer can accept or decline t
 - Admin **Admin dashboard** supports filters, review queues, archive/deactivate/restore, permanent deletion for records without requests, and quality review. Archive/removal requires a reason and notifies the seller. Listings with request history can only be archived to preserve those records.
 - Expired and quality-review-pending listings are excluded from buyer discovery and new requests. Multiple buyers may request the same listing; each accepted request atomically decrements current stock, so competing approvals cannot allocate more than remains.
 
-The schema changes are additive and run automatically on startup; existing users, materials, and exchanges are retained. The demo admin membership is stored separately so the original buyer/seller role constraint does not need to be rebuilt.
+The schema changes are additive and run automatically on startup; existing users, materials, and exchanges are retained. The demo admin membership is stored separately so the original buyer/seller role constraint does not need to be rebuilt. When switching an existing deployment to Turso, its existing SQLite records are not copied automatically; take a verified backup and plan an explicit migration before directing production traffic to a new empty database.
 
 ## Account settings and password recovery
 
@@ -70,15 +70,16 @@ To run the client and API separately, use `npm run dev --workspace client` and `
 
 ## Production deployment
 
-Deploy the Vite frontend to Vercel and the Express API to a Node host with persistent storage (the included `render.yaml` targets Render). Do not deploy the API as a Vercel serverless function: SQLite and uploaded files require a persistent filesystem.
+Deploy the Vite frontend to Vercel and the Express API to Render Free with a Turso database. Do not deploy the API as a Vercel serverless function. Render Free has an ephemeral filesystem, so production startup refuses to use local SQLite and requires a remote Turso database.
 
 1. Import this Git repository into Vercel and set the project root directory to `client`.
 2. Use `client/vercel.json`: install `npm install`, build `npm run build`, output directory `dist`. It also rewrites client-side routes to the SPA entry point.
 3. The production API URL is set in `client/.env.production`. In Vercel, set `VITE_API_URL` to the same API URL (`https://<api-host>/api`) for Production and Preview builds if you want to configure it in the dashboard.
-4. Deploy the API using `render.yaml` or another Node host with a persistent disk. Set `JWT_SECRET` to a private random value and `DATABASE_PATH` to a path on that disk, such as `/var/lib/materialloop/materialloop.sqlite`.
-5. Set the API's `CLIENT_URL` to the exact deployed Vercel origin, for example `https://<project>.vercel.app`, then redeploy the API.
-6. Redeploy the Vercel frontend after setting `VITE_API_URL`. Verify the deployed site, login, and API connectivity using the deployed URLs.
-7. Keep `server/uploads/` on persistent storage too, or move uploads to object storage before using multiple API instances.
+4. Create a Turso database and generate an auth token. In Render's environment settings, set `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`; also set a private `JWT_SECRET` of at least 32 characters. Do not commit or share these secrets. The included `render.yaml` declares these values as manually configured and keeps the service on the Free plan without a paid disk.
+5. Before switching an existing deployment, back up its SQLite database and migrate it into Turso using a reviewed, one-time import process. No production or local records are automatically uploaded by this application, and this repository does not include credentials or perform a data import.
+6. Set the API's `CLIENT_URL` to the exact deployed Vercel origin, for example `https://<project>.vercel.app`, then redeploy the API. Production will fail fast if the remote database URL is missing or points to a local `file:` database, preventing writes to ephemeral SQLite.
+7. Redeploy the Vercel frontend after setting `VITE_API_URL`. Verify the deployed site, login, and API connectivity using the deployed URLs.
+8. Uploaded images remain on Render's ephemeral filesystem. Use object storage or another persistent upload service if images must survive restarts; this is separate from the Turso database migration.
 
 ## API overview
 

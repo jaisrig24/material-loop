@@ -2,6 +2,7 @@ services:
   - type: web
     name: materialloop-api
     runtime: node
+    plan: free
     rootDir: server
     buildCommand: npm install
     startCommand: npm start
@@ -26,9 +27,7 @@ services:
         sync: false
       - key: SMTP_FROM
         sync: false
-      - key: DATABASE_PATH
-        value: /var/lib/materialloop/materialloop.sqlite
-    disk:
-      name: materialloop-data
-      mountPath: /var/lib/materialloop
-      sizeGB: 1
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
